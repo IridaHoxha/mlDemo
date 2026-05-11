@@ -1,0 +1,271 @@
+﻿@page "/"
+@using MLDemo.ML.DTOs
+@using MLDemo.ML.Services
+@inject MatchTrainingService TrainingService
+@inject MatchPredictionService PredictionService
+@implements IDisposable
+@rendermode InteractiveServer
+
+<PageTitle>ML Skill Matcher</PageTitle>
+
+<div class="app">
+    <header class="header">
+        <div class="header-inner">
+            <div class="logo">
+                <span class="logo-dot"></span>
+                ML<span class="logo-accent">Matcher</span>
+            </div>
+            <div class="header-meta">
+                @if (PredictionService.LastRetrained.HasValue)
+                {
+                    <span class="meta-badge meta-badge--success">
+                        <span class="pulse"></span>
+                        Model updated @PredictionService.LastRetrained.Value.ToLocalTime().ToString("HH:mm:ss")
+                    </span>
+                }
+                @if (!_modelReady)
+                {
+                    <span class="meta-badge meta-badge--warning">Model not trained</span>
+                }
+                else
+                {
+                    <span class="meta-badge meta-badge--ready">Model ready</span>
+                }
+            </div>
+        </div>
+    </header>
+
+    <main class="main">
+
+        <!-- Train Card -->
+        <div class="card card--train @(_modelReady ? "card--done" : "")">
+            <div class="card-head">
+                <span class="step-num">01</span>
+                <h2 class="card-title">Train the model</h2>
+                @if (_modelReady)
+                {
+                    <span class="check">✓</span>
+                }
+            </div>
+            <p class="card-desc">
+                First time: trains on seed data — your baseline.
+                After feedback: click only to reset back to baseline.
+            </p>
+            <button class="btn btn--primary @(_isTraining ? "btn--loading" : "")"
+                    @onclick="TrainModel" disabled="@_isTraining">
+                @if (_isTraining)
+                {
+                    <span class="spinner"></span>
+                    <span>Training...</span>
+                }
+                else if (_modelReady)
+                {
+                    <span>↺ Reset to baseline</span>
+                }
+                else
+                {
+
+                    <span>▶ Train model</span>
+                }
+            </button>
+            @if (_trainLog != null)
+            {
+                <div class="log">@_trainLog</div>
+            }
+        </div>
+
+        <!-- Predict Card -->
+        <div class="card @(!_modelReady ? "card--disabled" : "")">
+            <div class="card-head">
+                <span class="step-num">02</span>
+                <h2 class="card-title">Run a prediction</h2>
+            </div>
+            <p class="card-desc">Enter skills as space-separated words. C# → csharp, .NET → dotnet automatically.</p>
+            <div class="field">
+                <label class="field-label">Candidate skills</label>
+                <input class="field-input" placeholder="e.g. csharp dotnet sql api"
+                       @bind="_candidateSkills" disabled="@(!_modelReady)" />
+            </div>
+            <div class="field">
+                <label class="field-label">Job required skills</label>
+                <input class="field-input" placeholder="e.g. csharp dotnet backend api"
+                       @bind="_jobSkills" disabled="@(!_modelReady)" />
+            </div>
+            <button class="btn btn--primary" @onclick="Predict"
+                    disabled="@(!_modelReady || string.IsNullOrWhiteSpace(_candidateSkills) || string.IsNullOrWhiteSpace(_jobSkills))">
+                Predict →
+            </button>
+        </div>
+
+        <!-- Result -->
+        @if (_result != null)
+        {
+            <div class="result-card @(_result.PredictedLabel ? "result-card--match" : "result-card--nomatch")">
+                <div class="result-verdict">
+                    <span class="verdict-icon">@(_result.PredictedLabel ? "✅" : "❌")</span>
+                    <span class="verdict-text">@(_result.PredictedLabel ? "MATCH" : "NO MATCH")</span>
+                </div>
+                <div class="result-scores">
+                    <div class="score-item">
+                        <span class="score-val" style="color: @ProbabilityColor(_result.Probability)">
+                            @(_result.Probability.ToString("P0"))
+                        </span>
+                        <span class="score-lbl">Probability</span>
+                        <div class="score-bar">
+                            <div class="score-fill" style="width: @((_result.Probability * 100).ToString("F1"))%; background: @ProbabilityColor(_result.Probability)"></div>
+                        </div>
+                    </div>
+                    <div class="score-item">
+                        <span class="score-val" style="color: @ProbabilityColor(_result.OverlapRatio)">
+                            @(_result.OverlapRatio.ToString("P0"))
+                        </span>
+                        <span class="score-lbl">Skill overlap</span>
+                        <div class="score-bar">
+                            <div class="score-fill" style="width: @((_result.OverlapRatio * 100).ToString("F1"))%; background: @ProbabilityColor(_result.OverlapRatio)"></div>
+                        </div>
+                    </div>
+                    <div class="score-item score-item--final">
+                        <span class="score-val score-val--final">@(_result.FinalScore.ToString("F2"))</span>
+                        <span class="score-lbl">Final score</span>
+                        <div class="score-bar">
+                            <div class="score-fill score-fill--final" style="width: @((_result.FinalScore * 100).ToString("F1"))%"></div>
+                        </div>
+                    </div>
+                </div>
+                <div class="skills-breakdown">
+                    <div class="skills-col">
+                        <span class="skills-label">Candidate</span>
+                        <div class="skills-tags">
+                            @foreach (var skill in _candidateSkills.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                            {
+                                var isMatch = _jobSkills.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                                    .Any(j => j.Equals(skill, StringComparison.OrdinalIgnoreCase));
+                                <span class="skill-tag @(isMatch ? "skill-tag--match" : "")">@skill</span>
+                            }
+                        </div>
+                    </div>
+                    <div class="skills-col">
+                        <span class="skills-label">Job required</span>
+                        <div class="skills-tags">
+                            @foreach (var skill in _jobSkills.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                            {
+                                var isMatch = _candidateSkills.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                                    .Any(c => c.Equals(skill, StringComparison.OrdinalIgnoreCase));
+                                <span class="skill-tag @(isMatch ? "skill-tag--match" : "skill-tag--missing")">@skill</span>
+                            }
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Feedback -->
+            <div class="card card--feedback">
+                <div class="card-head">
+                    <span class="step-num">03</span>
+                    <h2 class="card-title">Submit feedback</h2>
+                </div>
+                <p class="card-desc">Was this prediction correct? Every 10 corrections trigger a background retrain.</p>
+                <div class="feedback-btns">
+                    <button class="btn btn--good" @onclick="() => SubmitFeedback(true)">👍 Good match</button>
+                    <button class="btn btn--bad" @onclick="() => SubmitFeedback(false)">👎 Bad match</button>
+                </div>
+                <div class="feedback-progress">
+                    <div class="progress-track">
+                        <div class="progress-fill" style="width: @(ProgressPercent)%"></div>
+                    </div>
+                    <span class="progress-label">
+                        @PredictionService.FeedbackCount corrections —
+                        @if (PredictionService.IsRetraining)
+                        {
+                            <span class="retraining-text"><span class="spinner spinner--sm"></span> Retraining...</span>
+                        }
+                        else
+                        {
+                            <span>retrain in @PredictionService.NextRetrainIn more</span>
+                        }
+                    </span>
+                </div>
+            </div>
+
+            <!-- History -->
+            @if (_history.Any())
+            {
+                <div class="history">
+                    <h3 class="history-title">Prediction history</h3>
+                    @foreach (var h in _history.AsEnumerable().Reverse().Take(5))
+                    {
+                        <div class="history-row">
+                            <span class="history-icon">@(h.Result.PredictedLabel ? "✅" : "❌")</span>
+                            <div class="history-skills">
+                                <span>@h.Candidate</span>
+                                <span class="history-arrow">→</span>
+                                <span>@h.Job</span>
+                            </div>
+                            <span class="history-score">@h.Result.FinalScore.ToString("F2")</span>
+                        </div>
+                    }
+                </div>
+            }
+        }
+
+    </main>
+</div>
+
+@code {
+    private bool _modelReady = false;
+    private bool _isTraining = false;
+    private string? _trainLog;
+    private string _candidateSkills = string.Empty;
+    private string _jobSkills = string.Empty;
+    private MatchResult? _result;
+    private List<(string Candidate, string Job, MatchResult Result)> _history = new();
+
+    protected override void OnInitialized()
+    {
+        _modelReady = TrainingService.ModelExists;
+        PredictionService.OnModelUpdated += OnModelUpdated;
+    }
+
+    private void OnModelUpdated() => InvokeAsync(StateHasChanged);
+
+    public void Dispose() => PredictionService.OnModelUpdated -= OnModelUpdated;
+
+    private async Task TrainModel()
+    {
+        _isTraining = true;
+        _trainLog = null;
+        StateHasChanged();
+        await Task.Run(async () =>
+        {
+            await TrainingService.TrainAsync();
+            PredictionService.LoadModel();
+        });
+        _modelReady = true;
+        _isTraining = false;
+        _trainLog = "✓ Trained successfully — model.zip ready";
+        StateHasChanged();
+    }
+
+    private void Predict()
+    {
+        if (string.IsNullOrWhiteSpace(_candidateSkills) || string.IsNullOrWhiteSpace(_jobSkills)) return;
+        _result = PredictionService.Predict(_candidateSkills, _jobSkills);
+        _history.Add((_candidateSkills, _jobSkills, _result));
+    }
+
+    private async Task SubmitFeedback(bool isGoodMatch)
+    {
+        await PredictionService.SubmitFeedbackAsync(_candidateSkills, _jobSkills, isGoodMatch);
+        if (_result != null)
+            _result = PredictionService.Predict(_candidateSkills, _jobSkills);
+    }
+
+    private int ProgressPercent => (int)(PredictionService.FeedbackCount % 10 / (float)10 * 100);
+
+    private string ProbabilityColor(float val) => val switch
+    {
+        > 0.7f => "#5EEAD4",
+        > 0.4f => "#FBB040",
+        _ => "#F87171"
+    };
+}
